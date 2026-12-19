@@ -55,7 +55,12 @@ pub fn create_initialize_result() -> Json {
             ("resolveProvider".to_string(), Json::Bool(false)),
             (
               "triggerCharacters".to_string(),
-              Json::Arr(vec![Json::str(":"), Json::str("^"), Json::str("_")]),
+              Json::Arr(vec![
+                Json::str(":"),
+                Json::str("^"),
+                Json::str("_"),
+                Json::str("\\"),
+              ]),
             ),
           ]),
         ),

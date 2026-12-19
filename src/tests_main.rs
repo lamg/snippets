@@ -101,6 +101,7 @@ fn sample_snippets() -> HashMap<String, Snippet> {
     ),
     (":and".to_string(), Snippet { key: ":and".into(), expansion: "∧".into() }),
     ("^2".to_string(), Snippet { key: "^2".into(), expansion: "²".into() }),
+    ("\\alpha".to_string(), Snippet { key: "\\alpha".into(), expansion: "α".into() }),
   ])
 }
 
@@ -133,6 +134,10 @@ fn protocol_tests(h: &mut Harness) {
     "triggered completion returns matching keys sorted",
     labels_of(&completion_items(&samples, 0, 1, ":")) == [":and", ":eq", ":forall"],
   );
+  h.check(
+    "backslash trigger returns backslash keys",
+    labels_of(&completion_items(&samples, 0, 1, "\\")) == ["\\alpha"],
+  );
 
   let result = completion_items(&samples, 2, 7, ":");
   let range_start_end = result
@@ -153,7 +158,25 @@ fn protocol_tests(h: &mut Harness) {
     .get("capabilities")
     .and_then(|caps| caps.get("textDocumentSync"))
     .and_then(|v| v.as_u64());
-  h.check("initialize advertises full sync and trigger characters", sync_kind == Some(1));
+  let trigger_characters: Vec<String> = init_result
+    .get("capabilities")
+    .and_then(|caps| caps.get("completionProvider"))
+    .and_then(|provider|
+      provider.get("triggerCharacters")
+    )
+    .and_then(|v| v.as_arr())
+    .map(|items| {
+      items
+        .iter()
+        .filter_map(|item| item.as_str())
+        .map(|s| s.to_string())
+        .collect()
+    })
+    .unwrap_or_default();
+  h.check(
+    "initialize advertises full sync and trigger characters",
+    sync_kind == Some(1) && trigger_characters == [":", "^", "_", "\\"],
+  );
 
   handle_did_open(&mut state, "file:///tmp/a.md", "one\r\ntwo");
   h.check(
