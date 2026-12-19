@@ -91,6 +91,11 @@ pub fn handle_did_close(state: &mut ServerState, uri: &str) {
 /// Completion items for a trigger character: no trigger means no items;
 /// otherwise every key starting with the trigger character, in sorted key
 /// order, replacing exactly one character.
+///
+/// A backslash trigger additionally offers the `:`-prefixed snippets under
+/// backslash names (`\forall` for `:forall`, Lean/Agda-input style), so the
+/// same definitions are reachable with either prefix. An explicit `\` key
+/// wins over the alias of the corresponding `:` key.
 pub fn completion_items(
   snippets: &HashMap<String, Snippet>,
   line: u64,
@@ -99,26 +104,40 @@ pub fn completion_items(
 ) -> Json {
   let mut items = Vec::new();
   if !trigger_char.is_empty() {
-    let mut keys: Vec<&String> = snippets
-      .keys()
-      .filter(|key| key.starts_with(trigger_char))
-      .collect();
-    keys.sort();
+    // (presented label, expansion) pairs, sorted by label below.
+    let mut presented: Vec<(String, String)> = Vec::new();
+    for snippet in snippets.values() {
+      if snippet.key.starts_with(trigger_char) {
+        presented.push((snippet.key.clone(), snippet.expansion.clone()));
+      }
+    }
+    if trigger_char == "\\" {
+      let explicit: Vec<String> =
+        presented.iter().map(|(label, _)| label.clone()).collect();
+      for snippet in snippets.values() {
+        if let Some(rest) = snippet.key.strip_prefix(':') {
+          let label = format!("\\{rest}");
+          if !explicit.contains(&label) {
+            presented.push((label, snippet.expansion.clone()));
+          }
+        }
+      }
+    }
+    presented.sort();
     let start = character.saturating_sub(1);
-    for key in keys {
-      let Some(snippet) = snippets.get(key) else { continue };
+    for (label, expansion) in presented {
       let range = range_json(line, start, character);
       items.push(Json::Obj(vec![
-        ("label".to_string(), Json::str(key)),
+        ("label".to_string(), Json::str(&label)),
         ("kind".to_string(), Json::num_u64(15)),
-        ("detail".to_string(), Json::str(&snippet.expansion)),
+        ("detail".to_string(), Json::str(&expansion)),
         ("sortText".to_string(), Json::str("0")),
-        ("filterText".to_string(), Json::str(key)),
+        ("filterText".to_string(), Json::str(&label)),
         ("insertTextFormat".to_string(), Json::num_u64(1)),
         (
           "textEdit".to_string(),
           Json::Obj(vec![
-            ("newText".to_string(), Json::str(&snippet.expansion)),
+            ("newText".to_string(), Json::str(&expansion)),
             ("insert".to_string(), range.clone()),
             ("replace".to_string(), range),
           ]),

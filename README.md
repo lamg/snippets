@@ -71,7 +71,7 @@ Example snippets file:
 :follows=⇐
 ```
 
-The completions are triggered by the characters `:`, `^`, `_`, and `\`. The full example file in this repository is [snippets.toml](snippets.toml).
+The completions are triggered by the characters `:`, `^`, `_`, and `\`. Typing `\` also offers the `:`-prefixed snippets under backslash names (e.g. `\forall` for `:forall`). The full example file in this repository is [snippets.toml](snippets.toml).
 
 Example Helix configuration (`~/.config/helix/languages.toml`):
 

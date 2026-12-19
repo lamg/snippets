@@ -102,6 +102,10 @@ fn sample_snippets() -> HashMap<String, Snippet> {
     (":and".to_string(), Snippet { key: ":and".into(), expansion: "∧".into() }),
     ("^2".to_string(), Snippet { key: "^2".into(), expansion: "²".into() }),
     ("\\alpha".to_string(), Snippet { key: "\\alpha".into(), expansion: "α".into() }),
+    (
+      "\\eq".to_string(),
+      Snippet { key: "\\eq".into(), expansion: "explicit-eq".into() },
+    ),
   ])
 }
 
@@ -135,8 +139,25 @@ fn protocol_tests(h: &mut Harness) {
     labels_of(&completion_items(&samples, 0, 1, ":")) == [":and", ":eq", ":forall"],
   );
   h.check(
-    "backslash trigger returns backslash keys",
-    labels_of(&completion_items(&samples, 0, 1, "\\")) == ["\\alpha"],
+    "backslash trigger returns backslash keys and ':' aliases",
+    labels_of(&completion_items(&samples, 0, 1, "\\"))
+      == ["\\alpha", "\\and", "\\eq", "\\forall"],
+  );
+  let backslash_result = completion_items(&samples, 0, 1, "\\");
+  let eq_detail = backslash_result
+    .get("items")
+    .and_then(|v| v.as_arr())
+    .and_then(|items| {
+      items
+        .iter()
+        .find(|item| item.get("label").and_then(|l| l.as_str()) == Some("\\eq"))
+    })
+    .and_then(|item| item.get("detail"))
+    .and_then(|d| d.as_str())
+    .map(|s| s.to_string());
+  h.check(
+    "explicit backslash key wins over the ':' alias",
+    eq_detail.as_deref() == Some("explicit-eq"),
   );
 
   let result = completion_items(&samples, 2, 7, ":");
