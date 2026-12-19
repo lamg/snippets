@@ -1,3 +1,4 @@
-- respect the editor settings in the .editorconfig file
-- the Lean toolchain is pinned in lean-toolchain; get a dev shell with `nix develop`, build with `lake build snippets snippets-tests`, run the tests with `.lake/build/bin/snippets-tests`
+- respect the editor settings in the .editorconfig file (2-space indent)
+- this is a Rattle (Rust dialect) program on x86_64-linux only; get a dev shell with `nix develop` (puts the pinned Rattle compiler and stdlib interfaces on RATTLE_BIN/RATTLE_LIB), build with `./scripts/build.sh` (or `nix build .#snippets .#snippets-tests`), run the tests with `./build/snippets-tests` or `nix flake check`
+- do not let Nix strip the Rattle compiler binary: stripping makes it segfault (see flake.nix)
 - the example snippets file is snippets.toml at the repository root; the server reads ~/.config/helix/snippets.toml with ./snippets.toml as fallback

@@ -9,14 +9,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build
-        uses: leanprover/lean-action@v1
-        with:
-          build: true
-          test: false
-          lint: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
 
-      - name: Run tests
+      - name: Build and test (Nix flake, x86_64-linux)
         run: |
-          lake build snippets-tests
-          .lake/build/bin/snippets-tests
+          nix flake check
+          nix build .#snippets
+          test -x result/bin/snippets

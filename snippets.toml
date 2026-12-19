@@ -11,6 +11,9 @@
 :exists=∃
 :end=□
 :arrow=→
+:rewrite=↝
+:cons=∷
+:append=⧺
 :trans=↦
 :in=∈
 :nat=ℕ

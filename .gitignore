@@ -480,3 +480,8 @@ $RECYCLE.BIN/
 
 # Lake build artifacts
 .lake/
+
+# Rattle / Nix build outputs
+/build/
+/result
+/result-*
