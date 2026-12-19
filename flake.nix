@@ -56,11 +56,13 @@
         };
       };
 
-      # Build both crates with scripts/build.sh; optionally run the tests.
+      # Build both crates with scripts/build.sh; optionally run the tests,
+      # or build optimized (-O3) for production.
       mkSnippets =
         {
           binName,
           runTests ? false,
+          optimized ? false,
         }:
         pkgs.stdenv.mkDerivation {
           pname = binName;
@@ -72,7 +74,7 @@
             RATTLE_BIN=${rattleCompiler}/bin/rattle \
             RATTLE_LIB=${rattleCompiler}/lib \
             OUT_DIR=$TMPDIR/out \
-              ./scripts/build.sh
+            ${pkgs.lib.optionalString optimized "RELEASE=1 \\\n            "}./scripts/build.sh
             ${pkgs.lib.optionalString runTests "$TMPDIR/out/snippets-tests"}
             runHook postBuild
           '';
@@ -92,6 +94,10 @@
       packages.${system} = {
         default = mkSnippets { binName = "snippets"; };
         snippets = mkSnippets { binName = "snippets"; };
+        snippets-prod = mkSnippets {
+          binName = "snippets";
+          optimized = true;
+        };
         snippets-tests = mkSnippets {
           binName = "snippets-tests";
           runTests = true;

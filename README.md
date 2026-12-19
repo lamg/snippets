@@ -45,7 +45,7 @@ Upstream Rattle ships source only; bootstrapping the compiler takes 4–6 hours 
 ## Production install
 
 ```bash
-nix build .#snippets
+nix build .#snippets-prod   # optimized (-O3) production build
 install -m 755 result/bin/snippets ~/.local/bin/snippets
 cp snippets.toml ~/.config/helix/snippets.toml
 ```
