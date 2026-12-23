@@ -481,7 +481,11 @@ $RECYCLE.BIN/
 # Lake build artifacts
 .lake/
 
-# Rattle / Nix build outputs
+# Nix build outputs
 /build/
 /result
 /result-*
+
+# Blood store and built binary
+/.blood/
+/snippets

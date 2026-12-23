@@ -1,0 +1,19 @@
+namespace snippets
+
+/// Configuration types for the snippet server.
+pub struct Config {
+    pub snippets_path: str
+    pub case_sensitive: bool
+    pub debug: bool
+}
+
+@derive(Eq)
+pub struct Snippet {
+    pub key: str
+    pub expansion: str
+}
+
+/// A load or parse failure, carrying the message the Rust `Result<_, String>` carried.
+pub struct Error {
+    pub message: str
+}

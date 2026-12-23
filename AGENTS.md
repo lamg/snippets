@@ -1,4 +1,6 @@
-- respect the editor settings in the .editorconfig file (2-space indent)
-- this is a Rattle (Rust dialect) program on x86_64-linux only; get a dev shell with `nix develop` (puts the pinned Rattle compiler and stdlib interfaces on RATTLE_BIN/RATTLE_LIB), build with `./scripts/build.sh` (or `nix build .#snippets .#snippets-tests`), run the tests with `./build/snippets-tests` or `nix flake check`
-- do not let Nix strip the Rattle compiler binary: stripping makes it segfault (see flake.nix)
-- the example snippets file is snippets.toml at the repository root; the server reads ~/.config/helix/snippets.toml with ./snippets.toml as fallback
+- This is a Blood package (`package.blood` + `.blood` files) with a Nix flake.
+- Enter with `nix develop` (provides `blood` 0.0.19, Clang wrapper, LLD, and sets `BLOOD_CC` to `clang -fuse-ld=lld`).
+- Inner loop: `blood test`. Finish gate: `blood check` + `blood lint`. Build the server: `blood build -o snippets snippets.main`.
+- `nix build` creates a `./result` symlink, and Blood's loader refuses symlinks inside a package dir — delete it before running Blood commands, or build with `nix build --no-link`.
+- The example snippets file is `snippets.toml` at the repository root; the server reads `~/.config/helix/snippets.toml` with `./snippets.toml` as fallback.
+- See the comment in `flake.nix` for why the flake rebuilds the std-store (and do not strip the `blood` binary: its bytes are paired with the store).

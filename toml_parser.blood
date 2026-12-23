@@ -1,0 +1,102 @@
+namespace snippets
+
+/// Parser for the simple `key=value` snippet format: blank lines and `#`
+/// comments are skipped, key and value are trimmed, a later duplicate key
+/// wins. This mirrors `Snippets.TomlParser` in the Lean rewrite.
+///
+/// The file is named for the historical `snippets.toml`; the format itself
+/// is not TOML (keys such as `\eq` are not valid TOML bare keys), so
+/// `pkg/toml` does not apply.
+pub fn parse_content(content: str) -> Map<str, Snippet> fails { Error } {
+    let acc: Map<str, Snippet> = Map.new()
+    let line_num: u64 = 0
+    for raw_line in content.lines() {
+        line_num += 1
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let eq = find_char(line, "=")
+        let eq_pos = match eq {
+            .Some(p) => p,
+            .None => fail Error { message: "Line ${line_num}: Missing '=' separator: $line" },
+        }
+        let key = line[0..eq_pos].trim()
+        if key.is_empty() {
+            fail Error { message: "Line ${line_num}: Empty key before '='" }
+        }
+        let value = line[eq_pos + 1..].trim()
+        acc.insert_str_view(key, Snippet { key: key.clone(), expansion: value.clone() })
+    }
+    acc
+}
+
+priv fn find_char(s: str, needle: str) -> Option<u64> {
+    try { .Some(s.find(needle)?) } catch { NotFound { .. } => Option<u64>.None }
+}
+
+pub fn parse_file(path: str) -> Map<str, Snippet> needs { std.sys.Fs } fails { Error } {
+    if !path_exists(path) {
+        fail Error { message: "Snippets file not found: $path" }
+    }
+    let content = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path: p } => fail Error { message: "Error reading file $path: $p" },
+        std.Malformed { .. } => fail Error { message: "Error reading file $path: malformed UTF-8" },
+    }
+    parse_content(content)?
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn expansion_of(snippets: Map<str, Snippet>, key: str) -> Option<str> {
+    match snippets.get_view(key) {
+        .Some(s) => .Some(s.expansion.clone()),
+        .None => .None,
+    }
+}
+
+test "parses a simple key=value pair" {
+    let s = try { parse_content("forloop=for i in 0..10 do")? } catch { Error { .. } => Map.new() }
+    assert s.len() == 1 && expansion_of(s, "forloop") == .Some("for i in 0..10 do")
+}
+
+test "parses multiple snippets" {
+    let s = try { parse_content("key1=value1\nkey2=value2\nkey3=value3")? } catch { Error { .. } => Map.new() }
+    assert s.len() == 3 && expansion_of(s, "key1") == .Some("value1") && expansion_of(s, "key2") == .Some("value2") && expansion_of(s, "key3") == .Some("value3")
+}
+
+test "ignores comments and blank lines" {
+    let s = try { parse_content("# comment\n\nkey=value\n\n# another comment")? } catch { Error { .. } => Map.new() }
+    assert s.len() == 1 && expansion_of(s, "key") == .Some("value")
+}
+
+test "errors on a missing equals separator" {
+    let msg = try { parse_content("invalidline")?; "" } catch { Error { message } => message }
+    assert msg.contains("Missing '=' separator")
+}
+
+test "errors on an empty key" {
+    let msg = try { parse_content("=value")?; "" } catch { Error { message } => message }
+    assert msg.contains("Empty key")
+}
+
+test "handles whitespace around key and value" {
+    let s = try { parse_content("  key  =  value  ")? } catch { Error { .. } => Map.new() }
+    let key_of_key = match s.get_view("key") {
+        .Some(sn) => sn.key.clone(),
+        .None => "",
+    }
+    assert s.len() == 1 && key_of_key == "key" && expansion_of(s, "key") == .Some("value")
+}
+
+test "parses an empty file" {
+    let s = try { parse_content("")? } catch { Error { .. } => Map.new() }
+    assert s.is_empty()
+}
+
+test "a later duplicate key wins" {
+    let s = try { parse_content("k=one\nk=two")? } catch { Error { .. } => Map.new() }
+    assert expansion_of(s, "k") == .Some("two")
+}

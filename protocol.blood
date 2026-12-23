@@ -1,0 +1,494 @@
+namespace snippets
+
+/// Print a debug line to stderr when debug logging is on.
+pub fn log_debug(config: Config, msg: str) needs { std.sys.Stdio } {
+    if config.debug {
+        std.sys.Stdio.eprintln("[Snippets] $msg")
+    }
+}
+
+pub struct ServerState {
+    pub snippets: Map<str, Snippet>
+    pub config: Config
+    pub documents: Map<str, Vec<str>>
+}
+
+pub enum MessageResult {
+    Response(Message)
+    NoResponse
+    Shutdown
+}
+
+/// Split text into lines, trimming trailing `\r` from each.
+pub fn split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let owned = line.clone()
+        while owned.ends_with("\r") {
+            owned = owned[0..owned.len() - 1].clone()
+        }
+        out.push(move owned)
+    }
+    out
+}
+
+priv fn position_json(line: u64, character: u64) -> std.json.Value {
+    let b = std.json.object()
+    b.push("line", std.json.Value.from_u64(line))
+    b.push("character", std.json.Value.from_u64(character))
+    b.finish()
+}
+
+priv fn range_json(line: u64, start: u64, end: u64) -> std.json.Value {
+    let b = std.json.object()
+    b.push("start", position_json(line, start))
+    b.push("end", position_json(line, end))
+    b.finish()
+}
+
+priv fn value_list(move items: Vec<std.json.Value>) -> std.json.Value {
+    let arr = std.buf.new<std.json.Value>()
+    for item in move items {
+        arr.push(move item)
+    }
+    std.json.Value.List { items: arr }
+}
+
+/// The `initialize` result payload.
+pub fn create_initialize_result() -> std.json.Value {
+    let provider = std.json.object()
+    provider.push("resolveProvider", std.json.Value.Bool(false))
+    provider.push("triggerCharacters", value_list([std.json.Value.Str(":"), std.json.Value.Str("^"), std.json.Value.Str("_"), std.json.Value.Str("\\")]))
+    let capabilities = std.json.object()
+    capabilities.push("textDocumentSync", std.json.Value.from_u64(1))
+    capabilities.push("completionProvider", provider.finish())
+    let server_info = std.json.object()
+    server_info.push("name", std.json.Value.Str("Snippets"))
+    server_info.push("version", std.json.Value.Str("0.2.0"))
+    let b = std.json.object()
+    b.push("capabilities", capabilities.finish())
+    b.push("serverInfo", server_info.finish())
+    b.finish()
+}
+
+pub fn handle_did_open(mut state: ServerState, uri: str, text: str) {
+    state.documents.insert(uri.clone(), split_lines(text))
+}
+
+pub fn handle_did_change(mut state: ServerState, uri: str, text: str) {
+    state.documents.insert(uri.clone(), split_lines(text))
+}
+
+pub fn handle_did_close(mut state: ServerState, uri: str) {
+    let removed = state.documents.remove(uri)
+    match removed {
+        .Some(_) => {}
+        .None => {}
+    }
+}
+
+/// Completion items for a trigger character: no trigger means no items;
+/// otherwise every key starting with the trigger character, in sorted key
+/// order, replacing exactly one character.
+///
+/// A backslash trigger additionally offers the `:`-prefixed snippets under
+/// backslash names (`\forall` for `:forall`, Lean/Agda-input style), so the
+/// same definitions are reachable with either prefix. An explicit `\` key
+/// wins over the alias of the corresponding `:` key.
+pub fn completion_items(snippets: Map<str, Snippet>, line: u64, character: u64, trigger_char: str) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    if !trigger_char.is_empty() {
+        // (presented label, expansion) pairs, sorted by label below.
+        let presented: Vec<(str, str)> = []
+        for key in snippets.keys_view() {
+            if key.starts_with(trigger_char) {
+                match snippets.get_view(key) {
+                    .Some(s) => presented.push((s.key.clone(), s.expansion.clone())),
+                    .None => {}
+                }
+            }
+        }
+        if trigger_char == "\\" {
+            let explicit: Vec<str> = []
+            for (label, _) in presented {
+                explicit.push(label.clone())
+            }
+            for key in snippets.keys_view() {
+                if key.starts_with(":") {
+                    let rest = key[1..].clone()
+                    let label = "\\$rest"
+                    if !explicit.contains(label) {
+                        match snippets.get_view(key) {
+                            .Some(s) => presented.push((label.clone(), s.expansion.clone())),
+                            .None => {}
+                        }
+                    }
+                }
+            }
+        }
+        presented.sort()
+        let start = if character == 0 { 0 } else { character - 1 }
+        for (label, expansion) in move presented {
+            let range = range_json(line, start, character)
+            let edit = std.json.object()
+            edit.push("newText", std.json.Value.Str(expansion.clone()))
+            edit.push("insert", range)
+            edit.push("replace", range)
+            let item = std.json.object()
+            item.push("label", std.json.Value.Str(label.clone()))
+            item.push("kind", std.json.Value.from_u64(15))
+            item.push("detail", std.json.Value.Str(expansion.clone()))
+            item.push("sortText", std.json.Value.Str("0"))
+            item.push("filterText", std.json.Value.Str(label.clone()))
+            item.push("insertTextFormat", std.json.Value.from_u64(1))
+            item.push("textEdit", edit.finish())
+            items.push(item.finish())
+        }
+    }
+    let b = std.json.object()
+    b.push("isIncomplete", std.json.Value.Bool(false))
+    b.push("items", value_list(move items))
+    b.finish()
+}
+
+priv fn get_prop(j: std.json.Value, name: str) -> Option<std.json.Value> {
+    match j.get_first_view(name) {
+        .Some(v) => {
+            if v.is_null() {
+                .None
+            } else {
+                .Some(v.to_owned())
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn get_str(j: std.json.Value, name: str) -> Option<str> {
+    match get_prop(j, name) {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn get_u64(j: std.json.Value, name: str) -> Option<u64> {
+    match get_prop(j, name) {
+        .Some(v) => value_u64(v),
+        .None => .None,
+    }
+}
+
+priv fn parse_did_open_params(params: std.json.Value) -> Option<(str, str)> {
+    match get_prop(params, "textDocument") {
+        .Some(doc) => match (get_str(doc, "uri"), get_str(doc, "text")) {
+            (.Some(uri), .Some(text)) => .Some((uri, text)),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn parse_did_change_params(params: std.json.Value) -> Option<(str, str)> {
+    match get_prop(params, "textDocument") {
+        .Some(doc) => match get_str(doc, "uri") {
+            .Some(uri) => match get_prop(params, "contentChanges") {
+                .Some(changes) => match changes.at_view(0) {
+                    .Some(first) => match get_str(first.to_owned(), "text") {
+                        .Some(text) => .Some((uri, text)),
+                        .None => .None,
+                    },
+                    .None => .None,
+                },
+                .None => .None,
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn parse_did_close_params(params: std.json.Value) -> Option<str> {
+    match get_prop(params, "textDocument") {
+        .Some(doc) => get_str(doc, "uri"),
+        .None => .None,
+    }
+}
+
+priv fn parse_completion_params(params: std.json.Value) -> Option<(str, u64, u64, str)> {
+    match get_prop(params, "textDocument") {
+        .Some(doc) => match get_str(doc, "uri") {
+            .Some(uri) => match get_prop(params, "position") {
+                .Some(pos) => match (get_u64(pos, "line"), get_u64(pos, "character")) {
+                    (.Some(line), .Some(character)) => {
+                        let trigger_char = match get_prop(params, "context") {
+                            .Some(ctx) => get_str(ctx, "triggerCharacter") ?? "",
+                            .None => "",
+                        }
+                        .Some((uri, line, character, trigger_char.clone()))
+                    }
+                    _ => .None,
+                },
+                .None => .None,
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// Dispatch an incoming JSON-RPC message.
+pub fn handle_message(mut state: ServerState, move msg: Message) -> MessageResult {
+    match msg {
+        .Request { id, method, params } => match method {
+            "initialize" => .Response(.Response { id, result: create_initialize_result() }),
+            "textDocument/completion" => {
+                let result = match parse_completion_params(params) {
+                    .Some(parsed) => completion_items(state.snippets, parsed.1, parsed.2, parsed.3),
+                    .None => std.json.Value.Null,
+                }
+                .Response(.Response { id, result })
+            }
+            "shutdown" => .Response(.Response { id, result: std.json.Value.Null }),
+            "exit" => .Shutdown,
+            _ => .NoResponse,
+        },
+        .Notification { method, params } => match method {
+            "textDocument/didOpen" => {
+                match parse_did_open_params(params) {
+                    .Some(parsed) => handle_did_open(mut state, parsed.0, parsed.1),
+                    .None => {}
+                }
+                .NoResponse
+            }
+            "textDocument/didChange" => {
+                match parse_did_change_params(params) {
+                    .Some(parsed) => handle_did_change(mut state, parsed.0, parsed.1),
+                    .None => {}
+                }
+                .NoResponse
+            }
+            "textDocument/didClose" => {
+                match parse_did_close_params(params) {
+                    .Some(uri) => handle_did_close(mut state, uri),
+                    .None => {}
+                }
+                .NoResponse
+            }
+            "exit" => .Shutdown,
+            _ => .NoResponse,
+        },
+        _ => .NoResponse,
+    }
+}
+
+priv fn sample_snippets() -> Map<str, Snippet> {
+    let m: Map<str, Snippet> = Map.new()
+    m.insert_str_view(":eq", Snippet { key: ":eq", expansion: "≡" })
+    m.insert_str_view(":forall", Snippet { key: ":forall", expansion: "∀" })
+    m.insert_str_view(":and", Snippet { key: ":and", expansion: "∧" })
+    m.insert_str_view("^2", Snippet { key: "^2", expansion: "²" })
+    m.insert_str_view("\\alpha", Snippet { key: "\\alpha", expansion: "α" })
+    m.insert_str_view("\\eq", Snippet { key: "\\eq", expansion: "explicit-eq" })
+    m
+}
+
+priv fn labels_of(j: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match j.get_first_view("items") {
+        .Some(items) => {
+            let n = items.len()
+            let i: u64 = 0
+            while i < n {
+                match items.at_view(i) {
+                    .Some(item) => match item.get_first_view("label") {
+                        .Some(label) => match label.as_str() {
+                            .Some(s) => out.push(move s),
+                            .None => {}
+                        },
+                        .None => {}
+                    },
+                    .None => {}
+                }
+                i += 1
+            }
+        }
+        .None => {}
+    }
+    out
+}
+
+priv fn sample_state() -> ServerState {
+    ServerState { snippets: sample_snippets(), config: Config { snippets_path: "", case_sensitive: false, debug: false }, documents: Map.new() }
+}
+
+test "untriggered completion returns no items" {
+    let samples = sample_snippets()
+    assert labels_of(completion_items(samples, 0, 5, "")).is_empty()
+}
+
+test "triggered completion returns matching keys sorted" {
+    let samples = sample_snippets()
+    assert labels_of(completion_items(samples, 0, 1, ":")) == [":and", ":eq", ":forall"]
+}
+
+test "backslash trigger returns backslash keys and ':' aliases" {
+    let samples = sample_snippets()
+    assert labels_of(completion_items(samples, 0, 1, "\\")) == ["\\alpha", "\\and", "\\eq", "\\forall"]
+}
+
+test "an explicit backslash key wins over the ':' alias" {
+    let samples = sample_snippets()
+    let result = completion_items(samples, 0, 1, "\\")
+    let detail: Option<str> = match result.get_first_view("items") {
+        .Some(items) => {
+            let n = items.len()
+            let i: u64 = 0
+            let found: Option<str> = .None
+            while i < n {
+                match items.at_view(i) {
+                    .Some(item) => match item.get_first_view("label") {
+                        .Some(label) => {
+                            if label.as_str() == .Some("\\eq") {
+                                match item.get_first_view("detail") {
+                                    .Some(d) => { found = d.as_str() }
+                                    .None => {}
+                                }
+                            }
+                        }
+                        .None => {}
+                    },
+                    .None => {}
+                }
+                i += 1
+            }
+            found
+        }
+        .None => .None,
+    }
+    assert detail == .Some("explicit-eq")
+}
+
+test "completion replaces exactly one character" {
+    let samples = sample_snippets()
+    let result = completion_items(samples, 2, 7, ":")
+    let range: Option<std.json.Value> = match result.get_first_view("items") {
+        .Some(items) => match items.at_view(0) {
+            .Some(item) => match item.get_first_view("textEdit") {
+                .Some(edit) => match edit.get_first_view("replace") {
+                    .Some(r) => .Some(r.to_owned()),
+                    .None => .None,
+                },
+                .None => .None,
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let start_end: Option<(u64, u64)> = match range {
+        .Some(r) => match (get_prop(r, "start"), get_prop(r, "end")) {
+            (.Some(s), .Some(e)) => match (get_u64(s, "character"), get_u64(e, "character")) {
+                (.Some(sc), .Some(ec)) => .Some((sc, ec)),
+                _ => .None,
+            },
+            _ => .None,
+        },
+        .None => .None,
+    }
+    assert start_end == .Some((6, 7))
+}
+
+test "initialize advertises full sync and trigger characters" {
+    let init_result = create_initialize_result()
+    let sync_kind: Option<u64> = match init_result.get_first_view("capabilities") {
+        .Some(caps) => match caps.get_first_view("textDocumentSync") {
+            .Some(v) => value_u64(v.to_owned()),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let provider: Option<std.json.Value> = match init_result.get_first_view("capabilities") {
+        .Some(caps) => match caps.get_first_view("completionProvider") {
+            .Some(p) => .Some(p.to_owned()),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let triggers = match provider {
+        .Some(p) => match p.get_first_view("triggerCharacters") {
+            .Some(a) => {
+                let out: Vec<str> = []
+                let n = a.len()
+                let i: u64 = 0
+                while i < n {
+                    match a.at_view(i) {
+                        .Some(x) => match x.as_str() {
+                            .Some(s) => out.push(move s),
+                            .None => {}
+                        },
+                        .None => {}
+                    }
+                    i += 1
+                }
+                out
+            }
+            .None => [],
+        },
+        .None => [],
+    }
+    assert sync_kind == .Some(1) && triggers == [":", "^", "_", "\\"]
+}
+
+test "didOpen splits lines and strips carriage returns" {
+    let mut_state = sample_state()
+    handle_did_open(mut mut_state, "file:///tmp/a.md", "one\r\ntwo")
+    assert mut_state.documents.get_cloned("file:///tmp/a.md") == .Some(["one", "two"])
+}
+
+test "didClose removes the document" {
+    let mut_state = sample_state()
+    handle_did_open(mut mut_state, "file:///tmp/a.md", "one")
+    handle_did_close(mut mut_state, "file:///tmp/a.md")
+    assert !mut_state.documents.contains("file:///tmp/a.md")
+}
+
+test "an initialize request gets a response" {
+    let state = sample_state()
+    let parsed = try { std.json.Value.parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let msg = parse_message(parsed)
+    let ok = match msg {
+        .Some(m) => match handle_message(mut state, move m) {
+            .Response(_) => true,
+            _ => false,
+        },
+        .None => false,
+    }
+    assert ok
+}
+
+test "an exit notification shuts down" {
+    let state = sample_state()
+    let parsed = try { std.json.Value.parse("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let msg = parse_message(parsed)
+    let ok = match msg {
+        .Some(m) => match handle_message(mut state, move m) {
+            .Shutdown => true,
+            _ => false,
+        },
+        .None => false,
+    }
+    assert ok
+}
+
+test "an unknown method is ignored without a response" {
+    let state = sample_state()
+    let parsed = try { std.json.Value.parse("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"unknown/thing\",\"params\":{}}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let msg = parse_message(parsed)
+    let ok = match msg {
+        .Some(m) => match handle_message(mut state, move m) {
+            .NoResponse => true,
+            _ => false,
+        },
+        .None => false,
+    }
+    assert ok
+}

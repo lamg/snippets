@@ -1,0 +1,52 @@
+namespace snippets
+
+/// Snippets: an LSP server for code-snippet completion over stdio.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    run()
+    0
+}
+
+priv fn run() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let base_config = try { load_config(home)? } catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln("[Snippets] Config error: $message, using defaults")
+            default_config(home)
+        }
+    }
+    let config = with_debug_override(move base_config, std.sys.Env.var("SNIPPETS_DEBUG"))
+    log_debug(config, "Snippets Language Server v0.2.0")
+
+    let snippets = try { load_snippets(config)? } catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln("[Snippets] Snippets error: $message, using empty map")
+            Map.new()
+        }
+    }
+    log_debug(config, "Loaded ${snippets.len()} snippets")
+
+    let state = ServerState { snippets: move snippets, config: move config, documents: Map.new() }
+    let reader = Reader.new()
+    let finished = false
+    while !finished {
+        match reader.read_message() {
+            .Some(msg) => match handle_message(mut state, move msg) {
+                .Response(response) => {
+                    let wire = frame_message(response)
+                    try { std.sys.Stdio.write_out(wire)? } catch {
+                        std.sys.IoError { path } => std.sys.Stdio.eprintln("[Snippets] Error handling message: $path"),
+                    }
+                }
+                .NoResponse => {}
+                .Shutdown => {
+                    log_debug(state.config, "Shutting down cleanly")
+                    finished = true
+                }
+            },
+            .None => {
+                log_debug(state.config, "EOF reached, exiting")
+                finished = true
+            }
+        }
+    }
+}

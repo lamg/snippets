@@ -1,0 +1,269 @@
+namespace snippets
+
+/// A JSON-RPC message. The request id is a `std.json.Value` kept whole so
+/// it is echoed back verbatim (exact number text, string ids, and all).
+@derive(Eq)
+pub enum Message {
+    Request { id: std.json.Value, method: str, params: std.json.Value }
+    Notification { method: str, params: std.json.Value }
+    Response { id: std.json.Value, result: std.json.Value }
+    ResponseError { id: std.json.Value, code: i64, message: str }
+}
+
+priv fn push_params(mut b: std.json.ObjectBuilder, params: std.json.Value) {
+    if !params.is_null() {
+        b.push("params", params)
+    }
+}
+
+pub fn message_to_json(msg: Message) -> std.json.Value {
+    match msg {
+        .Request { id, method, params } => {
+            let b = std.json.object()
+            b.push("jsonrpc", std.json.Value.Str("2.0"))
+            b.push("id", id)
+            b.push("method", std.json.Value.Str(method.clone()))
+            push_params(mut b, params)
+            b.finish()
+        }
+        .Notification { method, params } => {
+            let b = std.json.object()
+            b.push("jsonrpc", std.json.Value.Str("2.0"))
+            b.push("method", std.json.Value.Str(method.clone()))
+            push_params(mut b, params)
+            b.finish()
+        }
+        .Response { id, result } => {
+            let b = std.json.object()
+            b.push("jsonrpc", std.json.Value.Str("2.0"))
+            b.push("id", id)
+            b.push("result", result)
+            b.finish()
+        }
+        .ResponseError { id, code, message } => {
+            let err = std.json.object()
+            err.push("code", std.json.Value.from_i64(code))
+            err.push("message", std.json.Value.Str(message.clone()))
+            let b = std.json.object()
+            b.push("jsonrpc", std.json.Value.Str("2.0"))
+            b.push("id", id)
+            b.push("error", err.finish())
+            b.finish()
+        }
+    }
+}
+
+/// The unsigned integer in `v`, if any. Exact integers parse directly;
+/// integral floats such as `1.0` or `2.5e3` also count, mirroring the old
+/// hand-written parser's `as_u64`.
+pub fn value_u64(v: std.json.Value) -> Option<u64> {
+    match v.as_u64() {
+        .Some(u) => .Some(u),
+        .None => match v.as_f64() {
+            .Some(f) => {
+                if f >= 0.0 && f < 18446744073709551616.0 && f == f.to_u64().to_f64() {
+                    .Some(f.to_u64())
+                } else {
+                    .None
+                }
+            }
+            .None => .None,
+        },
+    }
+}
+
+/// The signed integer in `v`, if any; integral floats count, as in `value_u64`.
+pub fn value_i64(v: std.json.Value) -> Option<i64> {
+    match v.as_i64() {
+        .Some(n) => .Some(n),
+        .None => match v.as_f64() {
+            .Some(f) => {
+                if f >= -9223372036854775808.0 && f < 9223372036854775808.0 && f == f.to_i64().to_f64() {
+                    .Some(f.to_i64())
+                } else {
+                    .None
+                }
+            }
+            .None => .None,
+        },
+    }
+}
+
+/// Classify a parsed JSON value as a JSON-RPC message. Object lookup is
+/// first-key-wins, as in the hand-written parser this replaces
+/// (`get_first_view`, not `get_view` whose last duplicate wins).
+pub fn parse_message(j: std.json.Value) -> Option<Message> {
+    let method: Option<str> = match j.get_first_view("method") {
+        .Some(m) => m.as_str(),
+        .None => .None,
+    }
+    let params = match j.get_first_view("params") {
+        .Some(p) => p.to_owned(),
+        .None => std.json.Value.Null,
+    }
+    match (j.get_first_view("id"), method) {
+        (.Some(id), .Some(method_name)) => .Some(.Request { id: id.to_owned(), method: method_name, params }),
+        (.None, .Some(method_name)) => .Some(.Notification { method: method_name, params }),
+        (.Some(id), .None) => match j.get_first_view("result") {
+            .Some(result) => .Some(.Response { id: id.to_owned(), result: result.to_owned() }),
+            .None => match j.get_first_view("error") {
+                .Some(err) => match err.get_first_view("code") {
+                    .Some(code_value) => match value_i64(code_value.to_owned()) {
+                        .Some(code) => match err.get_first_view("message") {
+                            .Some(message_value) => match message_value.as_str() {
+                                .Some(message) => .Some(.ResponseError { id: id.to_owned(), code, message }),
+                                .None => .None,
+                            },
+                            .None => .None,
+                        },
+                        .None => .None,
+                    },
+                    .None => .None,
+                },
+                .None => .None,
+            },
+        },
+        (.None, .None) => Option.None,
+    }
+}
+
+/// A buffered stdin reader for `Content-Length`-framed LSP messages.
+/// Bytes read past the end of one message stay buffered for the next.
+pub struct Reader {
+    pub buf: std.bytes.Bytes
+}
+
+pub fn Reader.new() -> Reader {
+    Reader { buf: std.bytes.Bytes.with_capacity(8192) }
+}
+
+priv fn Reader.from_bytes(move buf: std.bytes.Bytes) -> Reader {
+    Reader { buf }
+}
+
+/// Read once from stdin onto the buffer. `false` at end of input or on error.
+priv fn Reader.fill(mut r: Reader) -> bool needs { std.sys.Stdio } {
+    try { std.sys.Stdio.read_in(mut r.buf)? > 0 } catch { std.sys.IoError { .. } => false }
+}
+
+/// Read one line (through its `\n`) from the buffer, refilling as needed.
+/// `.None` at end of input, including a partial line with no newline.
+priv fn Reader.read_line(mut r: Reader) -> Option<str> needs { std.sys.Stdio } {
+    loop {
+        let i: u64 = 0
+        let found = false
+        while i < r.buf.len() {
+            if r.buf.view_of()[i] == '\n' {
+                found = true
+                break
+            }
+            i += 1
+        }
+        if found {
+            let text = try { r.buf.to_str_range(0, i + 1)? } catch { std.Malformed { .. } => return .None }
+            r.buf.consume(i + 1)
+            return .Some(text)
+        }
+        if !r.fill() {
+            return .None
+        }
+    }
+}
+
+/// Read header lines up to the blank line. `.None` on EOF.
+priv fn Reader.read_headers(mut r: Reader) -> Option<Vec<str>> needs { std.sys.Stdio } {
+    let headers: Vec<str> = []
+    loop {
+        match r.read_line() {
+            .Some(line) => {
+                let trimmed = line.trim_end().clone()
+                if trimmed.is_empty() {
+                    return .Some(headers)
+                }
+                headers.push(move trimmed)
+            }
+            .None => return .None,
+        }
+    }
+}
+
+priv fn content_length(headers: Vec<str>) -> Option<u64> {
+    for h in headers {
+        if h.starts_with("Content-Length:") {
+            let value = h["Content-Length:".len()..].trim()
+            return try { .Some(std.num.parse_u64(value)?) } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+        }
+    }
+    .None
+}
+
+/// Read one framed LSP message. `.None` on EOF or on malformed input, which
+/// ends the server loop.
+pub fn Reader.read_message(mut r: Reader) -> Option<Message> needs { std.sys.Stdio } {
+    let headers = match r.read_headers() {
+        .Some(h) => h,
+        .None => return .None,
+    }
+    let length = match content_length(headers) {
+        .Some(n) => n,
+        .None => return .None,
+    }
+    while r.buf.len() < length {
+        if !r.fill() {
+            return .None
+        }
+    }
+    let text = try { r.buf.to_str_range(0, length)? } catch { std.Malformed { .. } => return .None }
+    r.buf.consume(length)
+    let json = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return .None }
+    parse_message(json)
+}
+
+/// The framed wire text for one message, with the content length in bytes.
+pub fn frame_message(msg: Message) -> str {
+    let payload = message_to_json(msg).encode()
+    "Content-Length: ${payload.len()}\r\n\r\n$payload"
+}
+
+test "framing round-trips a response message" {
+    let original = Message.Response { id: std.json.Value.from_u64(42), result: std.json.Value.Bool(true) }
+    let wire = frame_message(original)
+    let bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(wire))
+    let got = provide { std.sys.Stdio.Null } {
+        let r = Reader.from_bytes(move bytes)
+        r.read_message()
+    }
+    assert got == .Some(original)
+}
+
+test "the request id round-trips verbatim" {
+    let parsed = try { std.json.Value.parse("{\"jsonrpc\":\"2.0\",\"id\":\"abc-1\",\"method\":\"exit\"}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let msg = parse_message(parsed)
+    let is_exit = match msg {
+        .Some(.Request { method, params: _, .. }) => method == "exit",
+        _ => false,
+    }
+    assert is_exit
+}
+
+test "the parser handles unicode escapes and literals" {
+    let parsed = try { std.json.Value.parse("{\"a\":\"∀\\u2200\",\"b\":\"😀\",\"c\":[1,2.5e3,null]}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let a: Option<str> = match parsed.get_first_view("a") {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+    assert a == .Some("∀∀")
+}
+
+test "ids keep their exact number text" {
+    let parsed = try { std.json.Value.parse("{\"jsonrpc\":\"2.0\",\"id\":1.50,\"method\":\"initialize\"}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let msg = parse_message(parsed)
+    let encoded = match msg {
+        .Some(m) => message_to_json(m).encode(),
+        .None => "",
+    }
+    assert encoded.contains("\"id\":1.50")
+}

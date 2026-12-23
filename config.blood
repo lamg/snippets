@@ -1,0 +1,53 @@
+namespace snippets
+
+/// The default snippets location: `~/.config/helix/snippets.toml`.
+pub fn default_snippets_path(home: str) -> str {
+    "$home/.config/helix/snippets.toml"
+}
+
+pub fn default_config(home: str) -> Config {
+    Config { snippets_path: default_snippets_path(home), case_sensitive: false, debug: true }
+}
+
+/// Find the snippets file: the global location first, then `./snippets.toml`.
+pub fn load_config(home: str) -> Config needs { std.sys.Fs } fails { Error } {
+    if path_exists(default_snippets_path(home)) {
+        return default_config(home)
+    }
+    if path_exists("snippets.toml") {
+        let found = default_config(home)
+        found.snippets_path = "snippets.toml"
+        return found
+    }
+    fail Error { message: "No snippets file found. Tried: ${default_snippets_path(home)}, snippets.toml" }
+}
+
+pub fn load_snippets(config: Config) -> Map<str, Snippet> needs { std.sys.Fs } fails { Error } {
+    parse_file(config.snippets_path)?
+}
+
+/// Apply the `SNIPPETS_DEBUG` override.
+pub fn with_debug_override(move config: Config, env_value: Option<str>) -> Config {
+    let debug = match env_value {
+        .Some(v) => v == "1" || v == "true" || v == "True" || v == "TRUE",
+        .None => false,
+    }
+    if debug {
+        config.debug = true
+    }
+    config
+}
+
+test "default path lives under the helix config directory" {
+    assert default_snippets_path("/home/user") == "/home/user/.config/helix/snippets.toml"
+}
+
+test "debug override only turns debug on" {
+    let base = Config { snippets_path: "", case_sensitive: false, debug: false }
+    assert with_debug_override(move base.clone(), .Some("1")).debug
+    assert with_debug_override(move base.clone(), .Some("true")).debug
+    assert with_debug_override(move base.clone(), .Some("True")).debug
+    assert with_debug_override(move base.clone(), .Some("TRUE")).debug
+    assert !with_debug_override(move base.clone(), .Some("0")).debug
+    assert !with_debug_override(move base.clone(), .None).debug
+}
